@@ -21,6 +21,9 @@ class StopReceiver : BroadcastReceiver() {
                 } else {
                     dao.completeOccurrence(id, now, now)
                 }
+                context.getSystemService(Context.NOTIFICATION_SERVICE)?.let { service ->
+                    (service as android.app.NotificationManager).cancel(id.toInt())
+                }
                 AlarmPlaybackService.stop(context)
             } finally { pending.finish() }
         }

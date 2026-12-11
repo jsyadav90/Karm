@@ -50,6 +50,14 @@ class ReminderReceiver : BroadcastReceiver() {
                 val snoozePending = PendingIntent.getBroadcast(context, id.toInt() + 100000, snoozeIntent,
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
 
+                val snoozeActionIntent = Intent(context, AlarmActivity::class.java).apply {
+                    putExtras(alarmActivityIntent)
+                    putExtra("show_snooze", true)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                }
+                val snoozeActionPending = PendingIntent.getActivity(context, id.toInt() + 500000, snoozeActionIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+
                 val stopIntent = Intent(context, StopReceiver::class.java).apply { putExtra("reminder_id", id) }
                 val stopPending = PendingIntent.getBroadcast(context, id.toInt() + 400000, stopIntent,
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
@@ -70,7 +78,7 @@ class ReminderReceiver : BroadcastReceiver() {
                     .setOngoing(isLoudAlarm)
                     .setCategory(if (isLoudAlarm) NotificationCompat.CATEGORY_ALARM else NotificationCompat.CATEGORY_REMINDER)
                     .setDeleteIntent(snoozePending)
-                    .addAction(android.R.drawable.ic_media_pause, "Snooze", snoozePending)
+                    .addAction(android.R.drawable.ic_media_pause, "Snooze", snoozeActionPending)
                     .addAction(android.R.drawable.ic_delete, "Stop", stopPending)
 
                 if (isLoudAlarm && fullScreenAllowed) notificationBuilder.setFullScreenIntent(fullScreenPending, true)

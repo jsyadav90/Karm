@@ -37,4 +37,7 @@ interface ReminderDao {
 
     @Query("UPDATE reminders SET snoozedUntil = :until, snoozeCount = :count, updatedAt = :updatedAt WHERE id = :id")
     suspend fun snooze(id: Long, until: Long?, count: Int, updatedAt: Long)
+
+    @Query("DELETE FROM reminders WHERE completed = 1 AND completedAt IS NOT NULL AND completedAt < :cutoff")
+    suspend fun deleteCompletedBefore(cutoff: Long)
 }

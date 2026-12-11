@@ -7,6 +7,8 @@ import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Paint
+import android.graphics.Typeface
 import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
@@ -16,9 +18,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -31,6 +35,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -40,14 +47,17 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.offline.reminder.data.*
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import java.time.*
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlin.math.*
 
 @Suppress("DEPRECATION")
 private fun Intent.pickedRingtoneUri(): Uri? = if (Build.VERSION.SDK_INT >= 33) {
@@ -74,6 +84,15 @@ class MainActivity : ComponentActivity() {
         }
         setContent { OfflineReminderTheme { AppContent() } }
     }
+
+    override fun onResume() {
+        super.onResume()
+        lifecycleScope.launch(Dispatchers.IO) {
+            ReminderDatabase.get(this@MainActivity).reminderDao().getActive().forEach { reminder ->
+                ReminderScheduler.schedule(this@MainActivity, reminder)
+            }
+        }
+    }
 }
 
 class ReminderViewModel(context: Context) : ViewModel() {
@@ -82,15 +101,15 @@ class ReminderViewModel(context: Context) : ViewModel() {
     val searchQuery = MutableStateFlow("")
 
     fun save(reminder: ReminderEntity, context: Context) = viewModelScope.launch {
-        ReminderScheduler.ensureExactAlarmPermission(context)
+        val exactAllowed = ReminderScheduler.ensureExactAlarmPermission(context)
         repository.save(reminder)
-        ReminderScheduler.schedule(context, reminder)
+        if (exactAllowed) ReminderScheduler.schedule(context, reminder)
     }
     fun update(reminder: ReminderEntity, context: Context) = viewModelScope.launch {
-        ReminderScheduler.ensureExactAlarmPermission(context)
+        val exactAllowed = ReminderScheduler.ensureExactAlarmPermission(context)
         ReminderScheduler.cancel(context, reminder.id)
         repository.update(reminder)
-        ReminderScheduler.schedule(context, reminder)
+        if (exactAllowed) ReminderScheduler.schedule(context, reminder)
     }
     fun delete(reminder: ReminderEntity, context: Context) = viewModelScope.launch {
         ReminderScheduler.cancel(context, reminder.id)
@@ -364,6 +383,9 @@ fun SettingsScreen(context: Context) {
     var snoozeUnit by remember { mutableStateOf(prefs.getString("snooze_unit", "MINUTES") ?: "MINUTES") }
     var snoozeValue by remember { mutableStateOf(prefs.getInt("snooze", 10).let { minutes -> when (prefs.getString("snooze_unit", "MINUTES")) { "HOURS" -> minutes / 60; "DAYS" -> minutes / 1440; else -> minutes } }.toString()) }
     var snoozeLimit by remember { mutableIntStateOf(prefs.getInt("snooze_limit", -1)) }
+    var cleanupValue by remember { mutableStateOf(prefs.getInt("cleanup_value", 30).toString()) }
+    var cleanupUnit by remember { mutableStateOf(prefs.getString("cleanup_unit", "DAYS") ?: "DAYS") }
+    var showClearDataDialog by remember { mutableStateOf(false) }
     var defaultRingtoneUri by remember { mutableStateOf(prefs.getString("default_ringtone_uri", null)) }
 
     val ringtonePicker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -404,6 +426,17 @@ fun SettingsScreen(context: Context) {
             }, Modifier.fillMaxWidth()) { Text("$ringtoneName") }
             if (defaultRingtoneUri != null) TextButton(onClick = { defaultRingtoneUri = null; prefs.edit().remove("default_ringtone_uri").apply() }) { Text("Use system default") }
         } }
+        item { SettingsCard("Auto-delete completed reminders") {
+            Text("Completed reminders older than this period will be removed from device storage.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.height(10.dp)); Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(cleanupValue, { value -> cleanupValue = value.filter(Char::isDigit).take(3); prefs.edit().putInt("cleanup_value", cleanupValue.toIntOrNull()?.coerceIn(1, 365) ?: 30).apply(); CleanupWorker.schedule(context); CleanupWorker.runNow(context) }, Modifier.weight(1f), label = { Text("Duration") }, singleLine = true)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { listOf("DAYS", "MONTHS", "YEARS").forEach { unit -> FilterChip(selected = cleanupUnit == unit, onClick = { cleanupUnit = unit; prefs.edit().putString("cleanup_unit", unit).apply(); CleanupWorker.schedule(context); CleanupWorker.runNow(context) }, label = { Text(unit.lowercase().replaceFirstChar { it.uppercase() }) }) } }
+            }
+        } }
+        item { SettingsCard("App data") {
+            Text("Permanently remove reminders, settings, cache, and local app files.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.height(10.dp)); OutlinedButton(onClick = { showClearDataDialog = true }, Modifier.fillMaxWidth(), colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("Clear all app data") }
+        } }
         item { SettingsCard("Alarm permission") {
             val alarmManager = context.getSystemService(AlarmManager::class.java)
             val exact = Build.VERSION.SDK_INT < 31 || alarmManager.canScheduleExactAlarms()
@@ -416,6 +449,15 @@ fun SettingsScreen(context: Context) {
                 if (!fullScreenAllowed) TextButton(onClick = { context.startActivity(Intent(android.provider.Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT).setData(Uri.parse("package:${context.packageName}")).apply { flags = Intent.FLAG_ACTIVITY_NEW_TASK }) }) { Text("Open full-screen alarm settings") }
             }
         } }
+    }
+
+    if (showClearDataDialog) {
+        AlertDialog(onDismissRequest = { showClearDataDialog = false }, title = { Text("Clear all app data?") }, text = { Text("This permanently deletes all reminders, settings, and local files. It cannot be undone.") }, confirmButton = { TextButton(onClick = {
+            ReminderDatabase.clearAll(context)
+            AppPreferencesState.darkMode.value = false
+            AppPreferencesState.use24Hour.value = false
+            showClearDataDialog = false
+        }) { Text("Clear data") } }, dismissButton = { TextButton(onClick = { showClearDataDialog = false }) { Text("Cancel") } })
     }
 }
 
@@ -460,11 +502,66 @@ internal fun parseManualTime(text: String, use24Hour: Boolean): Pair<Int, Int>? 
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
+fun ClockDial(timeState: TimePickerState, use24Hour: Boolean, mode: String, period: String, onPeriodChange: (String) -> Unit) {
+    val primary = MaterialTheme.colorScheme.primary
+    val onSurface = MaterialTheme.colorScheme.onSurface
+    val surface = MaterialTheme.colorScheme.surface
+    Canvas(Modifier.fillMaxWidth().height(280.dp).pointerInput(mode, use24Hour, timeState.hour, timeState.minute) {
+        detectTapGestures { offset ->
+            val centerX = size.width / 2f
+            val centerY = size.height / 2f
+            val angle = ((atan2(offset.y - centerY, offset.x - centerX) * 180f / PI.toFloat()) + 90f + 360f) % 360f
+            if (mode == "HOUR") {
+                val selected = (round(angle / if (use24Hour) 15f else 30f).toInt()) % (if (use24Hour) 24 else 12)
+                timeState.hour = if (use24Hour) selected else (selected % 12) + if (period == "PM") 12 else 0
+            } else {
+                timeState.minute = (round(angle / 6f).toInt()) % 60
+            }
+        }
+    }) {
+        val centerX = size.width / 2f
+        val centerY = size.height / 2f
+        val radius = size.minDimension / 2f - 26.dp.toPx()
+        drawCircle(color = surface)
+        drawCircle(color = primary.copy(alpha = 0.10f), radius = radius)
+
+        val selected = if (mode == "HOUR") {
+            if (use24Hour) timeState.hour else timeState.hour % 12
+        } else timeState.minute
+        val step = if (mode == "HOUR") (if (use24Hour) 15f else 30f) else 6f
+        val selectedAngle = (selected * step - 90f) * PI.toFloat() / 180f
+        val handEndX = centerX + cos(selectedAngle) * radius * 0.72f
+        val handEndY = centerY + sin(selectedAngle) * radius * 0.72f
+        drawLine(color = primary, start = androidx.compose.ui.geometry.Offset(centerX, centerY), end = androidx.compose.ui.geometry.Offset(handEndX, handEndY), strokeWidth = 4.dp.toPx())
+        drawCircle(color = primary, radius = 14.dp.toPx(), center = androidx.compose.ui.geometry.Offset(handEndX, handEndY))
+
+        val paint = Paint().apply {
+            textAlign = Paint.Align.CENTER
+            textSize = 15.dp.toPx()
+            typeface = Typeface.DEFAULT_BOLD
+            color = onSurface.toArgb()
+        }
+        val values = if (mode == "HOUR") {
+            if (use24Hour) (0..23).toList() else listOf(12, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)
+        } else (0..55 step 5).toList()
+        values.forEachIndexed { index, value ->
+            val angle = (index * step - 90f) * PI.toFloat() / 180f
+            val labelRadius = radius * 0.82f
+            val x = centerX + cos(angle) * labelRadius
+            val y = centerY + sin(angle) * labelRadius + paint.textSize / 3f
+            drawContext.canvas.nativeCanvas.drawText(value.toString(), x, y, paint)
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
 fun ManualTimeDialog(initial: ZonedDateTime, use24Hour: Boolean, onDismiss: () -> Unit, onConfirm: (Int, Int) -> Unit) {
     val timeState = rememberTimePickerState(initialHour = initial.hour, initialMinute = initial.minute, is24Hour = use24Hour)
     var hourValue by remember(timeState.hour) { mutableStateOf(TextFieldValue(if (use24Hour) "%02d".format(timeState.hour) else (timeState.hour % 12).let { if (it == 0) 12 else it }.toString())) }
     var minuteValue by remember(timeState.minute) { mutableStateOf(TextFieldValue("%02d".format(timeState.minute))) }
     var period by remember(timeState.hour) { mutableStateOf(if (timeState.hour >= 12) "PM" else "AM") }
+    var clockMode by remember { mutableStateOf("HOUR") }
     var manualError by remember { mutableStateOf(false) }
 
     fun updateClockFromFields() {
@@ -498,9 +595,9 @@ fun ManualTimeDialog(initial: ZonedDateTime, use24Hour: Boolean, onDismiss: () -
                     border = BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
                 ) {
                     Row(Modifier.fillMaxWidth().padding(10.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedTextField(value = hourValue, onValueChange = { value -> hourValue = value.copy(text = value.text.filter(Char::isDigit).take(2)); updateClockFromFields() }, Modifier.width(92.dp).onFocusChanged { focus -> if (focus.isFocused) hourValue = hourValue.copy(selection = TextRange(0, hourValue.text.length)) }, textStyle = MaterialTheme.typography.headlineMedium.copy(textAlign = androidx.compose.ui.text.style.TextAlign.Center), keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number), singleLine = true, isError = manualError)
+                        OutlinedTextField(value = hourValue, onValueChange = { value -> hourValue = value.copy(text = value.text.filter(Char::isDigit).take(2)); updateClockFromFields() }, Modifier.width(92.dp).onFocusChanged { focus -> if (focus.isFocused) { clockMode = "HOUR"; hourValue = hourValue.copy(selection = TextRange(0, hourValue.text.length)) } }, textStyle = MaterialTheme.typography.headlineMedium.copy(textAlign = androidx.compose.ui.text.style.TextAlign.Center), keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number), singleLine = true, isError = manualError)
                         Text(" : ", style = MaterialTheme.typography.headlineMedium)
-                        OutlinedTextField(value = minuteValue, onValueChange = { value -> minuteValue = value.copy(text = value.text.filter(Char::isDigit).take(2)); updateClockFromFields() }, Modifier.width(92.dp).onFocusChanged { focus -> if (focus.isFocused) minuteValue = minuteValue.copy(selection = TextRange(0, minuteValue.text.length)) }, textStyle = MaterialTheme.typography.headlineMedium.copy(textAlign = androidx.compose.ui.text.style.TextAlign.Center), keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number), singleLine = true, isError = manualError)
+                        OutlinedTextField(value = minuteValue, onValueChange = { value -> minuteValue = value.copy(text = value.text.filter(Char::isDigit).take(2)); updateClockFromFields() }, Modifier.width(92.dp).onFocusChanged { focus -> if (focus.isFocused) { clockMode = "MINUTE"; minuteValue = minuteValue.copy(selection = TextRange(0, minuteValue.text.length)) } }, textStyle = MaterialTheme.typography.headlineMedium.copy(textAlign = androidx.compose.ui.text.style.TextAlign.Center), keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number), singleLine = true, isError = manualError)
                         if (!use24Hour) {
                             Spacer(Modifier.width(10.dp))
                             Surface(shape = androidx.compose.foundation.shape.RoundedCornerShape(8.dp), border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline), color = MaterialTheme.colorScheme.surface) {
@@ -515,7 +612,12 @@ fun ManualTimeDialog(initial: ZonedDateTime, use24Hour: Boolean, onDismiss: () -
                 }
                 if (manualError) Text("Enter a valid time", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelMedium)
                 Spacer(Modifier.height(12.dp))
-                TimePicker(state = timeState)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(selected = clockMode == "HOUR", onClick = { clockMode = "HOUR" }, label = { Text("Hour") })
+                    FilterChip(selected = clockMode == "MINUTE", onClick = { clockMode = "MINUTE" }, label = { Text("Minute") })
+                }
+                Spacer(Modifier.height(8.dp))
+                ClockDial(timeState = timeState, use24Hour = use24Hour, mode = clockMode, period = period, onPeriodChange = { period = it })
             }
         },
         confirmButton = { TextButton(onClick = { updateClockFromFields(); if (!manualError) onConfirm(timeState.hour, timeState.minute) }) { Text("OK") } },

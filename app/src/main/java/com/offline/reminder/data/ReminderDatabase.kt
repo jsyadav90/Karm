@@ -36,5 +36,16 @@ abstract class ReminderDatabase : RoomDatabase() {
                 .fallbackToDestructiveMigration(false)
                 .build().also { instance = it }
         }
+
+        fun clearAll(context: Context) {
+            synchronized(this) {
+                instance?.close()
+                instance = null
+            }
+            context.deleteDatabase("offline_reminders.db")
+            context.getSharedPreferences("reminder_settings", Context.MODE_PRIVATE).edit().clear().apply()
+            context.cacheDir.deleteRecursively()
+            context.filesDir.deleteRecursively()
+        }
     }
 }

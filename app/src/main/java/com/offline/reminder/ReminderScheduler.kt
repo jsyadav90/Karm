@@ -19,10 +19,11 @@ object ReminderScheduler {
         return false
     }
 
-    fun schedule(context: Context, reminder: ReminderEntity) {
+    fun schedule(context: Context, reminder: ReminderEntity): Boolean {
         val alarmManager = context.getSystemService(AlarmManager::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !alarmManager.canScheduleExactAlarms()) return false
         val trigger = reminder.snoozedUntil ?: reminder.scheduledAt
-        if (!reminder.active || reminder.completed || trigger <= System.currentTimeMillis()) return
+        if (!reminder.active || reminder.completed || trigger <= System.currentTimeMillis()) return false
 
         val intent = Intent(context, ReminderReceiver::class.java).apply {
             putExtra("reminder_id", reminder.id)
@@ -37,10 +38,11 @@ object ReminderScheduler {
         }
         val showPending = PendingIntent.getActivity(context, reminder.id.toInt() + 700000, showIntent, flags)
 
-        try {
+        return try {
             alarmManager.setAlarmClock(AlarmManager.AlarmClockInfo(trigger, showPending), pending)
+            true
         } catch (_: SecurityException) {
-            alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, trigger, pending)
+            false
         }
     }
 

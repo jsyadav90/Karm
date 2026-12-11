@@ -25,6 +25,9 @@ class SnoozeReceiver : BroadcastReceiver() {
                 val until = if (requestedUntil > System.currentTimeMillis()) requestedUntil else System.currentTimeMillis() + minutes.coerceIn(1, 525600) * 60_000L
                 val count = reminder.snoozeCount + 1
                 dao.snooze(id, until, count, System.currentTimeMillis())
+                context.getSystemService(Context.NOTIFICATION_SERVICE)?.let { service ->
+                    (service as android.app.NotificationManager).cancel(id.toInt())
+                }
                 AlarmPlaybackService.stop(context)
                 ReminderScheduler.schedule(context, reminder.copy(snoozedUntil = until, snoozeCount = count))
             } finally { pending.finish() }

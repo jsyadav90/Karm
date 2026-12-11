@@ -2,6 +2,7 @@ package com.offline.reminder
 
 import android.os.Bundle
 import android.os.Build
+import android.app.NotificationManager
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -55,8 +56,10 @@ class AlarmActivity : ComponentActivity() {
         val snoozeCount = intent.getIntExtra("snooze_count", 0)
         val snoozeLimit = intent.getIntExtra("snooze_limit", -1)
         val canSnooze = snoozeLimit < 0 || snoozeCount < snoozeLimit
+        val showSnoozeInitially = intent.getBooleanExtra("show_snooze", false)
         val use24Hour = getSharedPreferences("reminder_settings", MODE_PRIVATE).getBoolean("24h", false)
-        setContent { OfflineReminderTheme { Surface(Modifier.fillMaxSize()) { AlarmScreen(title, description, use24Hour, canSnooze, onStop = {
+        getSystemService(NotificationManager::class.java).cancel(id.toInt())
+        setContent { OfflineReminderTheme { Surface(Modifier.fillMaxSize()) { AlarmScreen(title, description, use24Hour, canSnooze, showSnoozeInitially, onStop = {
             actionHandled = true
             CoroutineScope(SupervisorJob()).launch(Dispatchers.IO) {
                 val dao = ReminderDatabase.get(this@AlarmActivity).reminderDao()
@@ -103,9 +106,9 @@ class AlarmActivity : ComponentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AlarmScreen(title: String, description: String, use24Hour: Boolean, canSnooze: Boolean, onStop: () -> Unit, onSnooze: (Int) -> Unit, onSnoozeUntil: (Long) -> Unit) {
+private fun AlarmScreen(title: String, description: String, use24Hour: Boolean, canSnooze: Boolean, showSnoozeInitially: Boolean, onStop: () -> Unit, onSnooze: (Int) -> Unit, onSnoozeUntil: (Long) -> Unit) {
     var now by remember { mutableStateOf(LocalDateTime.now()) }
-    var showSnooze by remember { mutableStateOf(false) }
+    var showSnooze by remember(showSnoozeInitially) { mutableStateOf(showSnoozeInitially) }
     val dragOffset = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
