@@ -1,0 +1,12 @@
+# Local Android SDK and signing secrets
+local.properties
+app/release.keystore
+app/*.jks
+
+# Gradle and Android build outputs
+.gradle/
+**/build/
+
+# IDE files
+.idea/
+*.iml
